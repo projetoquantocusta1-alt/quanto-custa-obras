@@ -92,3 +92,18 @@ def test_resumo_e_municipios():
     assert r["n_obras"] == 2 and r["n_paradas"] == 1 and r["dinheiro_parado"] == 10
     ms = {m["ibge"]: m for m in M.por_municipio(obras, MUNS, {"2300101": {"2025": 1000}})}
     assert ms["2300101"]["n"] == 2 and ms["2300101"]["valor_por_hab"] == 2000
+
+
+def test_lista_velha_recomeca_e_a_recente_continua(tmp_path, monkeypatch):
+    import json
+    import time
+    pedidas = []
+    monkeypatch.setattr(obrasgov, "_get", lambda rota, params: pedidas.append(params["pagina"]) or {})
+    monkeypatch.setattr(obrasgov, "_conteudo", lambda r: [])
+    ck = tmp_path / "parcial.json"
+    for inicio, pagina in ((None, 0), (time.time() - 30 * 86400, 0), (time.time() - 3600, 38)):
+        d = {"uf": "CE", "situacao": None, "proxima_pagina": 38, "obras": [{"idUnico": "1"}]}
+        ck.write_text(json.dumps(d if inicio is None else {**d, "inicio": inicio}))
+        pedidas.clear()
+        obrasgov.listar_projetos("CE", checkpoint=ck)
+        assert pedidas == [pagina]

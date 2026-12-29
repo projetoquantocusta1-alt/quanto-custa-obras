@@ -75,11 +75,13 @@ def listar_projetos(uf: str, situacao: str | None = None, progresso=None, checkp
     import json
     import time as _t
     tam = config.OBRASGOV_TAMANHO_PAGINA
-    por_id, pag, repetidas = {}, 0, 0
+    por_id, pag, repetidas, comecou = {}, 0, 0, _t.time()
     if checkpoint and checkpoint.exists():
         try:
             ck = json.loads(checkpoint.read_text("utf-8"))
-            if ck.get("uf") == uf and ck.get("situacao") == situacao:
+            recente = _t.time() - ck.get("inicio", 0) < 7 * 86400     # lista velha mistura situações antigas e novas: recomeça
+            if recente and ck.get("uf") == uf and ck.get("situacao") == situacao:
+                comecou = ck["inicio"]
                 por_id = {o["idUnico"]: o for o in ck["obras"]}
                 pag = ck["proxima_pagina"]
         except (ValueError, KeyError):
@@ -104,7 +106,7 @@ def listar_projetos(uf: str, situacao: str | None = None, progresso=None, checkp
             progresso(pag - 1, len(por_id))
         if checkpoint:
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
-            checkpoint.write_text(json.dumps({"uf": uf, "situacao": situacao, "proxima_pagina": pag,
+            checkpoint.write_text(json.dumps({"uf": uf, "situacao": situacao, "inicio": comecou, "proxima_pagina": pag,
                                               "obras": list(por_id.values())}, ensure_ascii=False), "utf-8")
         if len(c) < tam or repetidas >= 3:
             completa = True

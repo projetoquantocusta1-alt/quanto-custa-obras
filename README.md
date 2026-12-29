@@ -17,8 +17,8 @@ quais estão paradas e há quanto tempo, quem é o órgão responsável. Plano c
 - `montagem.py`: padroniza, descobre o município, calcula os indicadores e grava `docs/dados/`.
 - `docs/`: o site (estático, abre direto do GitHub Pages ou de qualquer hospedagem).
 
-Usa o núcleo comum do projeto (`quanto-custa-nucleo`, versão fixada no `requirements.txt`) para as requisições,
-o IPCA e a máscara de CPF.
+A pasta `quanto_custa/` é uma cópia do núcleo comum do projeto (requisições, IPCA e máscara de CPF): o núcleo é privado
+e o robô não consegue instalá-lo.
 
 ## Privacidade
 Só órgãos públicos aparecem. O nome do servidor que vem junto do mapa da obra e os textos livres (justificativas,
