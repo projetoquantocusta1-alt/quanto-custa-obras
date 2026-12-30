@@ -8,6 +8,8 @@ const SIT = {
   cadastrada: ["Cadastrada", "var(--s-cadastrada)"],
   concluida: ["Concluída", "var(--s-concluida)"],
   cancelada: ["Cancelada", "var(--s-cancelada)"],
+  inativada: ["Inativada", "var(--s-outra)"],
+  desconhecida: ["Sem informação", "#C3CDD8"],
 };
 const ORDEM_SIT = ["paralisada", "inacabada", "em_execucao", "cadastrada", "concluida", "cancelada"];
 const PARADAS = new Set(["paralisada", "inacabada"]);
@@ -15,7 +17,11 @@ const ENCERRADAS = new Set(["concluida", "cancelada"]);
 const COR_HEX = { em_execucao: "#2475B8", paralisada: "#C84C4C", inacabada: "#8E2F2F", cadastrada: "#8FA3B8",
   concluida: "#16865D", cancelada: "#5B6878" };
 
-let META, OBRAS, MUNS, NOME_MUN = {};
+let META, OBRAS, MUNS, NOME_MUN = {}, CORRIGIR = true;
+/* valor da obra na escolha do visitante; "w" é quanto dele entra nas somas (0 = parece erro; 1/n = valor do pacote repetido) */
+const V = o => CORRIGIR ? (o.vh ?? o.v) : o.v;
+const naSoma = o => (V(o) || 0) * (o.w ?? 1);
+const alvoBusca = o => semAcento([o.n, o.id, o.pr, (o.ex || []).join(" "), munsTxt(o.m), o.t, o.st].join(" "));
 const cacheObra = {};
 
 /* ---------------------------------------------------------------- formatação */
@@ -65,18 +71,18 @@ function cartaoObra(o) {
   let extra = "";
   if (PARADAS.has(o.s) && o.dp != null) extra = `parada há ${tempo(o.dp)}`;
   else if (o.s === "em_execucao" && o.da > 0) extra = `${tempo(o.da)} de atraso`;
-  else if (o.s === "cadastrada" && o.da > 0) extra = `prazo vencido há ${tempo(o.da)}, sem início`;
+  else if (o.s === "cadastrada" && o.da > 0) extra = `prazo venceu há ${tempo(o.da)}, sem início registrado`;
   const pf = o.pf != null ? ` · ${Math.round(o.pf)}% executado` : "";
   return `<a class="obra" href="#/obra/${encodeURIComponent(o.id)}">
     <div class="t">${esc(o.n)}</div>
-    <div class="dir"><div class="v">${reaisC(o.v)}</div>${extra ? `<div class="x">${extra}</div>` : ""}</div>
+    <div class="dir"><div class="v">${reaisC(V(o))}</div>${o.w === 0 ? `<div class="x">valor parece erro</div>` : o.w ? `<div class="x">valor do pacote de ${Math.round(1 / o.w)} obras</div>` : ""}${extra ? `<div class="x">${extra}</div>` : ""}</div>
     <div class="info">${selo(o.s)} ${esc(munsTxt(o.m))}${o.t ? " · " + esc(o.t) : ""}${pf}</div>
   </a>`;
 }
 
 function barraSituacoes(lista, porValor) {
   const tot = {};
-  for (const o of lista) tot[o.s] = (tot[o.s] || 0) + (porValor ? (o.v || 0) : 1);
+  for (const o of lista) tot[o.s] = (tot[o.s] || 0) + (porValor ? naSoma(o) : 1);
   const soma = Object.values(tot).reduce((a, b) => a + b, 0) || 1;
   const chaves = ORDEM_SIT.filter(k => tot[k]).concat(Object.keys(tot).filter(k => !ORDEM_SIT.includes(k)));
   const barra = chaves.map(k => `<span title="${esc((SIT[k] || [k])[0])}" style="width:${(100 * tot[k] / soma).toFixed(2)}%;background:${(SIT[k] || [0, "var(--s-outra)"])[1]}"></span>`).join("");
@@ -89,37 +95,81 @@ function kpi(rot, val, det, alerta) {
 }
 
 /* ---------------------------------------------------------------- telas */
+function barraLinha(rot, valor, max, href, det) {
+  const t = `<span class="t"><span>${esc(rot)}${det ? ` <small>${det}</small>` : ""}</span><b>${reaisC(valor)}</b></span><span class="b"><i style="width:${(100 * valor / (max || 1)).toFixed(1)}%"></i></span>`;
+  return href ? `<a class="barra-l" href="${href}">${t}</a>` : `<div class="barra-l">${t}</div>`;
+}
+const urlCidade = ib => `https://quantocustaum.com/cidades/${META.uf.toLowerCase()}/${semAcento(nomeMun(ib)).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}/`;
+const somaV = l => l.reduce((s, o) => s + naSoma(o), 0);
+
 function telaInicio(app) {
   const r = META.resumo;
-  const paradas = OBRAS.filter(o => PARADAS.has(o.s)).sort((a, b) => (b.v || 0) - (a.v || 0));
+  const paradas = OBRAS.filter(o => PARADAS.has(o.s)).sort((a, b) => (V(b) || 0) - (V(a) || 0));
   const atrasadas = OBRAS.filter(o => o.s === "em_execucao" && o.da > 0).sort((a, b) => b.da - a.da);
-  const munsParadas = MUNS.filter(m => m.n_paradas).sort((a, b) => b.valor_paradas - a.valor_paradas).slice(0, 8);
+  const total = somaV(OBRAS), tipos = {};
+  for (const o of OBRAS) { const k = o.t || "Tipo não informado"; (tipos[k] ??= { v: 0, n: 0 }).v += naSoma(o); tipos[k].n++; }
+  const lt = Object.entries(tipos).sort((a, b) => b[1].v - a[1].v).slice(0, 8);
+  const comDetalhe = r.n_sem_detalhe < r.n_obras;
   app.innerHTML = `
-    <div class="etiqueta">Obras com dinheiro federal · ${esc(META.estado)}</div>
-    <h1>Quanto custam as obras federais ${esc(META.do_estado)}?</h1>
-    <p class="lead">Cada obra pública com recursos da União cadastrada no ObrasGov.br: quanto foi prometido,
-    quanto já foi reservado no orçamento, em que pé está e quais estão paradas.</p>
-    <div class="kpis">
-      ${kpi("Obras cadastradas", fmtInt.format(r.n_obras), `${fmtInt.format(r.n_ativas)} ainda não concluídas`)}
-      ${kpi("Valor previsto", reaisC(r.valor_previsto), r.valor_previsto_hoje ? `${reaisC(r.valor_previsto_hoje)} em valores de hoje` : "")}
-      ${kpi("Obras paradas", fmtInt.format(r.n_paradas), `paralisadas ou inacabadas · ${reaisC(r.valor_paradas)} previstos`, true)}
-      ${kpi("Dinheiro parado", reaisC(r.dinheiro_parado), "já reservado (empenhado) em obras paradas", true)}
-      ${kpi("Atrasadas", fmtInt.format(r.n_atrasadas), "em execução e já passaram do prazo")}
-      ${r.n_nao_iniciadas_vencidas ? kpi("Nem começaram", fmtInt.format(r.n_nao_iniciadas_vencidas), "só cadastradas, com o prazo final já vencido") : ""}
+    <div class="destaque">
+      <p class="sobre">Transparência independente · dados oficiais do ObrasGov.br</p>
+      <h1>Quanto custam as obras federais ${esc(META.do_estado)}?</h1>
+      <p class="hero-sub">Cada obra com dinheiro da União: quanto está previsto, em que pé está e quais estão paradas.</p>
+      <form class="busca-grande" id="busca" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <input id="q" type="search" autocomplete="off" aria-label="Buscar obra, cidade ou órgão" placeholder="Obra, cidade ou órgão"><button>Buscar</button></form>
+      <div id="q-res" class="q-res" hidden></div>
+      <p class="destaque-rot">Valor previsto de ${fmtInt.format(r.n_obras)} obras</p>
+      <div class="destaque-valor">${fmtR2.format(total)}</div>
+      <p class="destaque-nota">É o que está <b>previsto</b> no cadastro, não o que já foi pago.${r.n_valor_estranho ? ` Fora da soma: ${r.n_valor_estranho === 1 ? "1 obra com valor que parece" : `${r.n_valor_estranho} obras com valores que parecem`} erro de digitação.` : ""}${r.n_sem_valor ? ` ${fmtInt.format(r.n_sem_valor)} obras não informam o valor.` : ""}</p>
     </div>
-    <div class="painel">
-      <div class="etiqueta">Situação das obras (pelo valor previsto)</div>
-      ${barraSituacoes(OBRAS, true)}
+    <div class="kpis">
+      ${kpi("Ainda não concluídas", fmtInt.format(r.n_ativas), `de ${fmtInt.format(r.n_obras)} obras cadastradas`)}
+      ${kpi("Obras paradas", fmtInt.format(r.n_paradas), `paralisadas ou inacabadas · ${reaisC(somaV(paradas))} previstos`, true)}
+      ${comDetalhe ? kpi("Dinheiro parado", reaisC(r.dinheiro_parado), "já reservado (empenhado) em obras paradas", true) : ""}
+      ${kpi("Atrasadas", fmtInt.format(r.n_atrasadas), "em execução e já passaram do prazo")}
+      ${kpi("Sem início registrado", fmtInt.format(r.n_nao_iniciadas_vencidas), "o prazo final venceu e o cadastro não registra o começo")}
+    </div>
+    <div class="blocos">
+      <article class="painel larga"><header><h2>Situação das obras</h2><span class="dica">pelo valor previsto</span></header>${barraSituacoes(OBRAS, true)}</article>
+      <article class="painel"><header><h2>Onde estão as obras</h2><span class="dica">mais escuro = maior valor previsto</span></header><div class="mapa-ce" id="mapa-ce"></div>
+        <p class="mapa-dica" id="mapa-dica" aria-live="polite">Toque numa cidade</p><p class="mapa-leg" id="mapa-leg"></p></article>
+      <article class="painel"><header><h2>Em que tipo de obra</h2><span class="dica">toque para ver as obras</span></header>${lt.map(([k, x]) => barraLinha(k, x.v, lt[0][1].v, k === "Tipo não informado" ? "" : `#/obras?tipo=${encodeURIComponent(k)}`, `${fmtInt.format(x.n)} obra${x.n > 1 ? "s" : ""}`)).join("")}</article>
     </div>
     <h2>As maiores obras paradas</h2>
-    <div class="obras">${paradas.slice(0, 8).map(cartaoObra).join("") || "<p>Nenhuma obra parada.</p>"}</div>
-    ${paradas.length > 8 ? `<p><a href="#/paradas">Ver as ${fmtInt.format(paradas.length)} obras paradas →</a></p>` : ""}
+    <div class="obras">${paradas.slice(0, 6).map(cartaoObra).join("") || "<p>Nenhuma obra parada.</p>"}</div>
+    ${paradas.length > 6 ? `<p><a href="#/paradas">Ver as ${fmtInt.format(paradas.length)} obras paradas →</a></p>` : ""}
     <h2>As mais atrasadas entre as que estão em execução</h2>
     <div class="obras">${atrasadas.slice(0, 6).map(cartaoObra).join("") || "<p>Nenhuma.</p>"}</div>
-    <p><a href="#/obras?ordem=atraso">Ver todas pela ordem de atraso →</a></p>
-    <h2>Municípios com mais dinheiro em obras paradas</h2>
-    ${tabelaMunicipios(munsParadas, true)}
-    <p><a href="#/municipios">Ver todos os municípios →</a></p>`;
+    <p><a href="#/obras?ordem=atraso">Ver todas pela ordem de atraso →</a></p>`;
+  buscaGeral(); mapaCidades();
+}
+
+function buscaGeral() {
+  const q = document.getElementById("q"), res = document.getElementById("q-res");
+  const achar = () => {
+    const b = semAcento(q.value.trim()); res.hidden = b.length < 2; if (res.hidden) return;
+    const p = b.split(/\s+/), tem = t => p.every(w => t.includes(w));
+    const c = MUNS.filter(m => tem(semAcento(m.nome))).slice(0, 5), l = OBRAS.filter(o => tem(alvoBusca(o)));
+    l.sort((x, y) => (V(y) || 0) - (V(x) || 0));
+    res.innerHTML = c.map(m => `<a href="#/municipio/${m.ibge}"><b>${esc(m.nome)}</b><small>cidade · ${fmtInt.format(m.n)} obra${m.n === 1 ? "" : "s"}</small></a>`).join("")
+      + l.slice(0, 8).map(o => `<a href="#/obra/${encodeURIComponent(o.id)}"><span>${esc(o.n)}</span><small>${reaisC(V(o))}</small></a>`).join("")
+      + (l.length > 8 ? `<a href="#/obras?busca=${encodeURIComponent(q.value.trim())}"><b>Ver as ${fmtInt.format(l.length)} obras →</b></a>` : "") || "<p>Nada encontrado.</p>";
+  };
+  q.addEventListener("input", achar);
+  document.getElementById("busca").addEventListener("submit", e => { e.preventDefault(); if (q.value.trim()) location.hash = `#/obras?busca=${encodeURIComponent(q.value.trim())}`; });
+}
+
+const CORES = ["#dbe7f3", "#a9c6e3", "#6c9fd0", "#2463A6", "#10243A"];
+async function mapaCidades() {
+  let g; try { const r = await fetch(`mapa/${META.uf.toLowerCase()}.json`); g = await r.json(); } catch (e) { return; }
+  const alvo = document.getElementById("mapa-ce"); if (!alvo) return;
+  const v = {}; for (const o of OBRAS) if ((o.m || []).length === 1) v[o.m[0]] = (v[o.m[0]] || 0) + naSoma(o);
+  const ord = Object.values(v).filter(x => x > 0).sort((a, b) => a - b), cortes = [.2, .4, .6, .8].map(k => ord[Math.floor(k * ord.length)]);
+  const cor = x => x ? CORES[cortes.filter(c => x >= c).length] : "#eef1f4";
+  alvo.innerHTML = `<svg viewBox="${esc(g.viewBox)}" role="img" aria-label="Mapa das cidades pelo valor previsto em obras">${Object.entries(g.c).map(([ib, d]) => `<path d="${esc(d)}" data-ib="${esc(ib)}" fill="${cor(v[ib])}"><title>${esc(nomeMun(ib))}</title></path>`).join("")}</svg>`;
+  document.getElementById("mapa-leg").innerHTML = `<span><i style="background:#eef1f4"></i>sem valor</span>` + CORES.map((c, i) => `<span><i style="background:${c}"></i>${i ? "a partir de " + reaisC(cortes[i - 1]) : "até " + reaisC(cortes[0])}</span>`).join("");
+  alvo.addEventListener("pointerover", e => { const ib = e.target.dataset.ib; if (ib) document.getElementById("mapa-dica").textContent = `${nomeMun(ib)}: ${v[ib] ? reaisC(v[ib]) : "sem valor cadastrado"}`; });
+  alvo.addEventListener("click", e => { if (e.target.dataset.ib) location.hash = `#/municipio/${e.target.dataset.ib}`; });
 }
 
 function parametros() {
@@ -170,20 +220,20 @@ function telaObras(app, fixo = {}) {
       if (mun && !(o.m || []).includes(mun)) return false;
       if (tipo && o.t !== tipo) return false;
       if (busca) {
-        const alvo = semAcento([o.n, o.id, o.pr, (o.ex || []).join(" "), munsTxt(o.m), o.t, o.st].join(" "));
+        const alvo = alvoBusca(o);
         if (!busca.split(/\s+/).every(w => alvo.includes(w))) return false;
       }
       return true;
     });
     const ord = {
-      valor: (a, b) => (b.v || 0) - (a.v || 0),
+      valor: (a, b) => naSoma(b) - naSoma(a),
       atraso: (a, b) => (ENCERRADAS.has(a.s) ? -1 : a.da || -1) < (ENCERRADAS.has(b.s) ? -1 : b.da || -1) ? 1 : -1,
       parada: (a, b) => (b.dp ?? -1) - (a.dp ?? -1),
       pf: (a, b) => (a.pf ?? 101) - (b.pf ?? 101),
       nome: (a, b) => a.n.localeCompare(b.n),
     }[ordem];
     l.sort(ord);
-    const soma = l.reduce((s, o) => s + (o.v || 0), 0);
+    const soma = somaV(l);
     $("contagem").textContent = `${fmtInt.format(l.length)} obras · ${reaisC(soma)} previstos`;
     $("lista").innerHTML = l.slice(0, limite).map(cartaoObra).join("") || "<p>Nenhuma obra com esses filtros.</p>";
     $("mais").hidden = l.length <= limite;
@@ -195,6 +245,13 @@ function telaObras(app, fixo = {}) {
   for (const id of ["f-busca", "f-sit", "f-mun", "f-tipo", "f-ordem"]) if ($(id)) $(id).addEventListener("input", () => { limite = 60; aplicar(); });
   $("mais").addEventListener("click", () => { limite += 120; aplicar(); });
   aplicar();
+}
+
+/* contas por cidade no valor escolhido (corrigido ou da época) */
+function contasCidades() {
+  const c = {}; for (const m of MUNS) c[m.ibge] = { ...m, valor: 0, valor_paradas: 0 };
+  for (const o of OBRAS) if ((o.m || []).length === 1 && c[o.m[0]]) { const m = c[o.m[0]]; m.valor += naSoma(o); if (PARADAS.has(o.s)) m.valor_paradas += naSoma(o); }
+  return Object.values(c).map(m => ({ ...m, valor_por_hab: m.populacao ? m.valor / m.populacao : null }));
 }
 
 function tabelaMunicipios(lista, curta) {
@@ -225,23 +282,25 @@ function telaMunicipios(app) {
     const f = { valor: (a, c) => c.valor - a.valor, hab: (a, c) => (c.valor_por_hab || 0) - (a.valor_por_hab || 0),
       paradas: (a, c) => c.valor_paradas - a.valor_paradas || c.n_paradas - a.n_paradas, n: (a, c) => c.n - a.n,
       nome: (a, c) => a.nome.localeCompare(c.nome) }[o];
-    $("tab").innerHTML = tabelaMunicipios(MUNS.filter(m => !b || semAcento(m.nome).includes(b)).slice().sort(f), false);
+    $("tab").innerHTML = tabelaMunicipios(contasCidades().filter(m => !b || semAcento(m.nome).includes(b)).slice().sort(f), false);
   }
   $("f-busca").addEventListener("input", aplicar); $("f-ordem").addEventListener("input", aplicar);
   aplicar();
 }
 
 function telaMunicipio(app, ibge) {
-  const m = MUNS.find(x => x.ibge === ibge);
+  const m = contasCidades().find(x => x.ibge === ibge);
   if (!m) { app.innerHTML = "<p>Município não encontrado.</p>"; return; }
-  const lista = OBRAS.filter(o => (o.m || []).includes(ibge)).sort((a, b) => (b.v || 0) - (a.v || 0));
+  const lista = OBRAS.filter(o => (o.m || []).includes(ibge)).sort((a, b) => naSoma(b) - naSoma(a));
   app.innerHTML = `<div class="etiqueta"><a href="#/municipios">Municípios</a> · ${esc(META.estado)}</div>
     <h1>${esc(m.nome)}</h1>
+    <div class="botoes"><a class="btn-sec" href="${urlCidade(m.ibge)}">Gastos da prefeitura e da câmara →</a>
+      <a class="btn-sec" href="https://quantocustaum.com/quanto-custa-emendas/#cidade-${m.ibge}">Emendas que a cidade recebeu →</a></div>
     <div class="kpis">
       ${kpi("Obras federais", fmtInt.format(lista.length), m.populacao ? `${fmtInt.format(m.populacao)} habitantes` : "")}
       ${kpi("Valor previsto", reaisC(m.valor), m.valor_por_hab != null ? `${fmtR2.format(m.valor_por_hab)} por habitante` : "")}
       ${kpi("Obras paradas", fmtInt.format(m.n_paradas), m.n_paradas ? `${reaisC(m.valor_paradas)} previstos` : "", m.n_paradas > 0)}
-      ${kpi("Dinheiro parado", reaisC(m.dinheiro_parado), "empenhado em obras paradas", m.dinheiro_parado > 0)}
+      ${m.dinheiro_parado ? kpi("Dinheiro parado", reaisC(m.dinheiro_parado), "empenhado em obras paradas", true) : ""}
     </div>
     ${lista.length ? `<div class="painel">${barraSituacoes(lista, false)}</div>` : ""}
     <h2>Obras</h2><div class="obras">${lista.map(cartaoObra).join("") || "<p>Nenhuma obra federal cadastrada.</p>"}</div>`;
@@ -262,6 +321,9 @@ async function telaObra(app, id) {
   if (o.alertas.includes("sem_valor")) avisos.push("O cadastro não informa o valor desta obra (aparece como R$ 0,01 ou vazio).");
   if (o.alertas.includes("situacao_antiga")) avisos.push("A situação desta obra não é atualizada há mais de um ano. Ela pode já ter mudado.");
   if (o.alertas.includes("sem_municipio")) avisos.push("Não foi possível saber em que município fica esta obra.");
+  if (o.alertas.includes("valor_estranho")) avisos.push("Este valor parece erro de digitação no cadastro oficial: é alto demais para um prédio. Ele fica <b>fora das somas</b> do site.");
+  if (o.pacote) avisos.push(`O cadastro repete este mesmo valor em ${o.pacote} obras do mesmo código. Parece ser o valor do pacote inteiro, não desta obra. Nas somas do site ele entra uma vez só, dividido entre elas.`);
+  if (o.alertas.includes("prazo_invalido")) avisos.push("O cadastro traz um prazo impossível para esta obra (ano de 1899 ou 1900). Por isso não calculamos atraso.");
   if (!o.detalhe_em) avisos.push("Os detalhes desta obra (execução e empenhos) ainda não foram buscados pelo robô.");
   const orgs = (rot, l) => l.length ? `<dt>${rot}</dt><dd>${l.map(x => esc(x.nome)).join("<br>")}</dd>` : "";
   app.innerHTML = `
@@ -271,12 +333,12 @@ async function telaObra(app, id) {
       ${o.subtipos.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
     ${avisos.map(a => `<div class="aviso">${a}</div>`).join("")}
     <div class="kpis">
-      ${kpi("Valor previsto", reais(o.valor_previsto), o.valor_previsto_hoje ? `${reais(o.valor_previsto_hoje)} em valores de hoje (IPCA)` : "")}
+      ${CORRIGIR && o.valor_previsto_hoje ? kpi("Valor previsto, em valores de hoje", reais(o.valor_previsto_hoje), `${reais(o.valor_previsto)} no cadastro, em ${o.ano_valor}`) : kpi("Valor previsto", reais(o.valor_previsto), o.valor_previsto_hoje ? `${reais(o.valor_previsto_hoje)} em valores de hoje (IPCA)` : "")}
       ${kpi("Empenhado (reservado)", reais(o.empenhado), o.n_empenhos ? `${o.n_empenhos} empenho(s) no orçamento federal` : "")}
       ${kpi("Executado", o.percentual_fisico != null ? `${Math.round(o.percentual_fisico)}%` : "—", "da obra física, segundo o cadastro")}
       ${PARADAS.has(o.situacao) ? kpi("Parada há", tempo(o.dias_parada), o.dinheiro_parado ? `${reaisC(o.dinheiro_parado)} já empenhados` : "", true)
         : (o.situacao === "em_execucao" && o.dias_atraso > 0 ? kpi("Atraso", tempo(o.dias_atraso), "desde o fim previsto", true)
-        : (o.situacao === "cadastrada" && o.dias_atraso > 0 ? kpi("Prazo vencido", tempo(o.dias_atraso), "e a obra não começou", true)
+        : (o.situacao === "cadastrada" && o.dias_atraso > 0 ? kpi("Prazo vencido", tempo(o.dias_atraso), "e o cadastro não registra o início", true)
         : (o.situacao === "concluida" && o.dias_atraso > 0 ? kpi("Entregue com atraso de", tempo(o.dias_atraso), "") : "")))}
     </div>
     ${o.percentual_fisico != null ? `<div class="progresso" aria-label="Executado"><span style="width:${Math.min(100, o.percentual_fisico)}%"></span></div>` : ""}
@@ -348,7 +410,7 @@ function telaMapa(app) {
     l.sort((a, b) => (PARADAS.has(a.s) ? 1 : 0) - (PARADAS.has(b.s) ? 1 : 0));   // paradas por cima
     for (const o of l) {
       L.circleMarker(o.p, { radius: PARADAS.has(o.s) ? 7 : 5, color: "#fff", weight: 1, fillColor: COR_HEX[o.s] || "#B9A26A", fillOpacity: .9 })
-        .bindPopup(`<b>${esc(o.n)}</b><br>${selo(o.s)} ${reaisC(o.v)}<br><a href="#/obra/${encodeURIComponent(o.id)}">Ver a obra →</a>`)
+        .bindPopup(`<b>${esc(o.n)}</b><br>${selo(o.s)} ${reaisC(V(o))}<br><a href="#/obra/${encodeURIComponent(o.id)}">Ver a obra →</a>`)
         .addTo(grupo);
     }
   }
@@ -358,7 +420,7 @@ function telaMapa(app) {
 
 function telaComo(app) {
   const r = META.resumo;
-  app.innerHTML = `<div class="texto"><div class="etiqueta">Metodologia</div><h1>Como calculamos</h1>
+  app.innerHTML = `<div class="texto"><div class="etiqueta">Metodologia</div><h1>De onde vêm os dados e como fazemos as contas</h1>
   <h2>De onde vêm os dados</h2>
   <ul>${META.fontes.map(f => `<li><a href="${f.url}" target="_blank" rel="noopener">${esc(f.nome)}</a>: ${esc(f.uso)}.</li>`).join("")}</ul>
   <p>O <b>ObrasGov.br</b> é o cadastro oficial das obras feitas com dinheiro federal (Decreto 10.496/2020). Quem
@@ -372,9 +434,16 @@ function telaComo(app) {
     <li><b>Obras paradas</b>: as que o cadastro marca como <i>paralisadas</i> ou <i>inacabadas</i>. <b>Há quanto tempo</b>:
     desde a data em que essa situação foi registrada.</li>
     <li><b>Dinheiro parado</b>: o que já foi empenhado para as obras paradas.</li>
+    <li><b>Sem início registrado</b>: o prazo final já passou e a obra segue só como “cadastrada”. <b>Não quer dizer que ela não começou</b>:
+    muitas vezes o órgão é que não atualizou o cadastro.</li>
+    <li><b>Valor que parece erro</b>: prédio (escola, posto, delegacia) acima de R$ 500 milhões. Mostramos na ficha, com aviso, e deixamos fora
+    das somas. Hoje: ${fmtInt.format(r.n_valor_estranho)}.</li>
+    <li><b>Valor do pacote</b>: quando obras com o mesmo código trazem exatamente o mesmo valor, o cadastro repetiu o valor do pacote inteiro em
+    cada uma. Contamos uma vez só, dividido entre elas. Hoje: ${fmtInt.format(r.n_pacotes)} obras.</li>
+    <li><b>Prazo impossível</b> (1899 ou 1900): tratado como “sem prazo”, sem calcular atraso.</li>
     <li><b>Atraso</b>: para obras não concluídas, os dias desde o fim previsto até hoje. Para as concluídas, a diferença entre o fim previsto e o fim de fato.</li>
     <li><b>Município</b>: o ObrasGov não informa. Ele é descoberto, nesta ordem, pelo órgão responsável (“Município de…”),
-    pelo ponto da obra no mapa (limites do IBGE) ou pelo nome da obra. ${fmtInt.format(r.n_sem_municipio)} obras ficaram sem município.</li>
+    pelo ponto da obra no mapa (limites do IBGE) ou pelo nome da obra (“… no município de Sobral”, “… - Sobral/CE”). ${fmtInt.format(r.n_sem_municipio)} obras ficaram sem município.</li>
     <li><b>Por habitante</b>: valor previsto das obras de um só município dividido pela população mais recente do IBGE.</li>
   </ul>
   <h2>Limites que você precisa saber</h2>
@@ -424,7 +493,9 @@ async function iniciar() {
   NOME_MUN = META.municipios_nomes || {};
   document.getElementById("sub-estado").textContent = `Obras federais · ${META.estado}`;
   document.getElementById("atualizado").textContent = META.gerado_em ? `Atualizado em ${META.gerado_em.slice(0, 10).split("-").reverse().join("/")}.` : "";
-  document.title = `Quanto Custa? Obras federais · ${META.estado}`;
+  const nota = () => { document.getElementById("f-nota").textContent = CORRIGIR ? `valores de hoje${META.ipca_referencia ? ` (${META.ipca_referencia})` : ""}` : "valores da época"; };
+  document.getElementById("f-ipca").addEventListener("change", e => { CORRIGIR = e.target.checked; nota(); rota(); });
+  nota();
   window.addEventListener("hashchange", rota);
   rota();
 }

@@ -107,3 +107,45 @@ def test_lista_velha_recomeca_e_a_recente_continua(tmp_path, monkeypatch):
         pedidas.clear()
         obrasgov.listar_projetos("CE", checkpoint=ck)
         assert pedidas == [pagina]
+
+
+def _obra(**kw):
+    return M.montar_obra(proj(**kw), None, MUNS, {}, HOJE)
+
+
+def test_refeitorio_de_bilhao_fica_fora_da_soma_e_obra_grande_de_agua_nao():
+    bi = [{"origem": "Federal", "valorInvestimentoPrevisto": 1512490260.0}]
+    ref = _obra(idUnico="1", fontesDeRecurso=bi, tipos=[{"descricao": "Educação"}])
+    agua = _obra(idUnico="2", fontesDeRecurso=bi, tipos=[])
+    assert "valor_estranho" in ref["alertas"] and "valor_estranho" not in agua["alertas"]
+    assert M.resumo([ref, agua])["valor_previsto"] == 1512490260.0
+
+
+def test_valor_do_pacote_entra_uma_vez_so():
+    v = [{"origem": "Federal", "valorInvestimentoPrevisto": 47737800.0}]
+    obras = [_obra(idUnico=str(i), nome=f"700222 - Escola {i}", fontesDeRecurso=v) for i in range(10)]
+    obras += [_obra(idUnico=f"p{i}", nome="Construção de posto de saúde", fontesDeRecurso=v) for i in range(2)]   # preço padrão
+    M.marcar_pacotes(obras)
+    assert M.resumo(obras)["valor_previsto"] == 3 * 47737800.0
+    assert obras[0]["pacote"] == 10 and obras[-1]["pacote"] is None
+
+
+def test_prazo_em_1899_nao_vira_atraso():
+    o = _obra(dataFinalPrevista="1899-12-30")
+    assert o["dias_atraso"] is None and o["datas"]["fim_previsto"] is None and "prazo_invalido" in o["alertas"]
+
+
+def test_nome_que_e_so_codigo_usa_a_descricao():
+    assert _obra(nome="03 00537/2015", descricao="Duplicação da BR-222")["nome"] == "Duplicação da BR-222 (03 00537/2015)"
+
+
+def test_acentos_trocados_no_cadastro():
+    assert M.limpo("adequaÃ§Ã£o de trecho rodoviÃ¡rio") == "adequação de trecho rodoviário"
+    assert M.limpo("AÇÃO E MANUTENÇÃO") == "AÇÃO E MANUTENÇÃO"
+
+
+def test_cidade_no_fim_do_nome():
+    assert MUNS.do_texto("700222 - Espaço Educativo Urbano I - 12 salas - Abaiara/CE") == "2300101"
+    assert MUNS.do_texto("PAC 2 - Quadra 001 - Tabuleiro do Norte - CE") == "2313203"
+    assert MUNS.do_texto("Projeto Padrão SEDUC/CE - 12 salas") is None
+    assert MUNS.do_texto("EEM Fortaleza dos Mares - CE") is None       # nome de escola não vira cidade
