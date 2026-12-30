@@ -51,7 +51,7 @@ def _get(rota: str, params: dict, tentativas: int = 5):
                 http._falhas_total[host] = max(0, http._falhas_total.get(host, 0) - 1)
                 return None
             espera = 10 * (t + 1)
-            log.warning("ObrasGov %s %s falhou (%s); nova tentativa em %s s", rota, params, str(e)[:120], espera)
+            log.warning("ObrasGov %s %s falhou (%s); nova tentativa em %s s", rota, params, str(e)[-220:], espera)   # o motivo vem no fim da mensagem
             time.sleep(espera)
     raise RuntimeError(f"ObrasGov {rota} {params}: {ultimo}")
 

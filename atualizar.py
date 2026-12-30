@@ -51,6 +51,10 @@ def nome_arquivo(id_unico: str) -> str:
 
 
 # ------------------------------------------------------------------ coleta
+class ListaIncompleta(RuntimeError):
+    """A lista avançou, mas o tempo acabou: normal, continua na próxima execução."""
+
+
 def coletar_projetos(minutos: float):
     """Lista completa. Se não der tempo, o progresso fica em listagem_parcial.json e a próxima execução continua;
     enquanto isso, vale a última lista completa."""
@@ -59,7 +63,7 @@ def coletar_projetos(minutos: float):
         config.UF, progresso=lambda pag, n: log.info("  página %s: %s obras", pag, n),
         checkpoint=BRUTOS / "obrasgov" / "listagem_parcial.json", limite_segundos=minutos * 60)
     if not completa:
-        raise RuntimeError(f"lista incompleta ({len(projetos)} obras até agora); continua na próxima execução")
+        raise ListaIncompleta(f"lista incompleta ({len(projetos)} obras até agora); continua na próxima execução")
     if not projetos:
         raise RuntimeError("ObrasGov devolveu a lista vazia; mantendo a anterior")
     anterior = ler(BRUTOS / "obrasgov" / "projetos.json", {}) or {}
@@ -149,6 +153,7 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     http.configurar(user_agent=config.USER_AGENT, pausa=config.OBRASGOV_PAUSA)
 
+    sem_resposta = False
     if not a.so_montar:
         if a.semanal or not (BRUTOS / "ibge" / "malha.json").exists() or not (BRUTOS / "ipca.json").exists():
             coletar_semanal()
@@ -156,14 +161,18 @@ def main(argv=None):
             projetos = coletar_projetos(a.minutos_lista)
         except Exception as e:  # noqa: BLE001
             log.warning("Lista de obras não atualizada: %s", e)
+            sem_resposta = not isinstance(e, ListaIncompleta)
             projetos = (ler(BRUTOS / "obrasgov" / "projetos.json", {}) or {}).get("obras", [])
         if a.so_lista:
-            return 0
+            return 1 if sem_resposta else 0
         coletar_detalhes(projetos, a.minutos)
+        if not projetos:
+            log.warning("Ainda não há lista completa de obras: o site não é montado")
+            return 1 if sem_resposta else 0
 
     montagem.montar(BRUTOS, SAIDA, hoje=date.today(),
                     gerado_em=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    return 0
+    return 1 if sem_resposta else 0      # fonte sem resposta: o robô aparece como falho, com os dados antigos mantidos
 
 
 if __name__ == "__main__":
